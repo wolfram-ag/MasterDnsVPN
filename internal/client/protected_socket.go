@@ -27,13 +27,18 @@ import (
 // VpnService host can keep it outside the tunnel. Otherwise it does nothing.
 func (c *Client) protectControl(network, address string, rc syscall.RawConn) error {
 	path := c.cfg.FDControlUnixSocket
-	if path == "" {
+	protectFn := c.cfg.ProtectFunc
+	if path == "" && protectFn == nil {
 		return nil
 	}
 
 	var protectErr error
 	if err := rc.Control(func(fd uintptr) {
-		protectErr = sockprotect.ProtectFD(path, fd)
+		if protectFn != nil {
+			protectErr = protectFn(fd)
+		} else {
+			protectErr = sockprotect.ProtectFD(path, fd)
+		}
 	}); err != nil {
 		return fmt.Errorf("socket control failed for %s %s: %w", network, address, err)
 	}

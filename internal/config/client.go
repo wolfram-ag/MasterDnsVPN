@@ -53,7 +53,9 @@ type ClientConfig struct {
 	AutoSaveRankedResolvers               bool              `toml:"AUTO_SAVE_RANKED_RESOLVERS"`
 	AutoDisableTimeoutServers             bool              `toml:"AUTO_DISABLE_TIMEOUT_SERVERS"`
 	AutoDisableTimeoutWindowSeconds       float64           `toml:"AUTO_DISABLE_TIMEOUT_WINDOW_SECONDS"`
-	FDControlUnixSocket                   string            `toml:"FD_CONTROL_UNIX_SOCKET"`
+	FDControlUnixSocket                   string             `toml:"FD_CONTROL_UNIX_SOCKET"`
+	InlineResolvers                       []string           `toml:"RESOLVERS"`
+	ProtectFunc                           func(uintptr) error `toml:"-"`
 	BaseEncodeData                        bool              `toml:"BASE_ENCODE_DATA"`
 	UploadCompressionType                 int               `toml:"UPLOAD_COMPRESSION_TYPE"`
 	DownloadCompressionType               int               `toml:"DOWNLOAD_COMPRESSION_TYPE"`
@@ -296,17 +298,21 @@ func LoadClientConfigFromJSONBase64(encoded string) (ClientConfig, error) {
 }
 
 func loadClientConfigFromJSONBase64(encoded string) (ClientConfig, error) {
-	cfg := defaultClientConfig()
 	raw, err := decodeBase64ConfigJSON(encoded)
 	if err != nil {
-		return cfg, fmt.Errorf("decode client JSON base64 failed: %w", err)
+		return defaultClientConfig(), fmt.Errorf("decode client JSON base64 failed: %w", err)
 	}
+	return loadClientConfigFromJSONBytes(raw, "<json_base64>")
+}
+
+func loadClientConfigFromJSONBytes(raw []byte, sourceName string) (ClientConfig, error) {
+	cfg := defaultClientConfig()
 	defined, err := decodeConfigJSONInto(&cfg, raw)
 	if err != nil {
-		return cfg, fmt.Errorf("parse client JSON base64 failed: %w", err)
+		return cfg, fmt.Errorf("parse client JSON failed: %w", err)
 	}
 	cfg.ConfigDir = currentWorkingConfigDir()
-	cfg.ConfigPath = "<json_base64>"
+	cfg.ConfigPath = sourceName
 	cfg.ResolversFilePath = ""
 	cfg.explicitRX_TX_Workers = defined["RX_TX_Workers"]
 	cfg.explicitTunnelProcessWorkers = defined["TunnelProcessWorkers"]
@@ -339,7 +345,18 @@ func LoadClientConfigFromJSONBase64WithOverrides(encoded string, overrides Clien
 	if err != nil {
 		return cfg, err
 	}
+	return applyOverridesAndFinalizeClientConfig(cfg, overrides)
+}
 
+func LoadClientConfigFromJSONBytesWithOverrides(raw []byte, sourceName string, overrides ClientConfigOverrides) (ClientConfig, error) {
+	cfg, err := loadClientConfigFromJSONBytes(raw, sourceName)
+	if err != nil {
+		return cfg, err
+	}
+	return applyOverridesAndFinalizeClientConfig(cfg, overrides)
+}
+
+func applyOverridesAndFinalizeClientConfig(cfg ClientConfig, overrides ClientConfigOverrides) (ClientConfig, error) {
 	if overrides.ResolversFilePath != nil {
 		cfg.ResolversFilePath = strings.TrimSpace(*overrides.ResolversFilePath)
 	}
@@ -517,6 +534,16 @@ func finalizeClientConfig(cfg ClientConfig) (ClientConfig, error) {
 	}
 
 	cfg.ResolversFilePath = strings.TrimSpace(cfg.ResolversFilePath)
+
+	if cfg.ResolversFilePath == "" && len(cfg.InlineResolvers) > 0 {
+		resolvers, resolverMap := parseResolverLines(cfg.InlineResolvers)
+		if len(resolvers) == 0 {
+			return cfg, fmt.Errorf("no valid resolvers found in inline RESOLVERS")
+		}
+		cfg.Resolvers = resolvers
+		cfg.ResolverMap = resolverMap
+		return cfg, nil
+	}
 
 	resolvers, resolverMap, err := LoadClientResolvers(cfg.ResolversPath())
 	if err != nil {

@@ -89,6 +89,7 @@ type clientCLIOptions struct {
 	configPath    string
 	jsonPath      string
 	jsonBase64    string
+	jsonStdin     bool
 	logPath       string
 	resolversPath string
 	showVersion   bool
@@ -112,6 +113,8 @@ func newClientFlagSet(output io.Writer) (*flag.FlagSet, *clientCLIOptions, *conf
 	fs.StringVar(&opts.jsonPath, "j", "", "Alias for -json")
 	fs.StringVar(&opts.jsonBase64, "json_base64", "", "Load client JSON configuration from base64")
 	fs.StringVar(&opts.jsonBase64, "json-base64", "", "Alias for -json_base64")
+	fs.BoolVar(&opts.jsonStdin, "json_stdin", false, "Read client JSON configuration from stdin")
+	fs.BoolVar(&opts.jsonStdin, "json-stdin", false, "Alias for -json_stdin")
 
 	fs.StringVar(&opts.logPath, "log", "", "Path to log file (optional)")
 	fs.StringVar(&opts.logPath, "l", "", "Alias for -log")
@@ -151,8 +154,18 @@ func parseClientCLIArgs(args []string, output io.Writer) (*clientCLIOptions, con
 	}
 
 	overrides := configFlags.Overrides()
-	if opts.jsonPath != "" && opts.jsonBase64 != "" {
-		return nil, config.ClientConfigOverrides{}, fmt.Errorf("only one of -json and -json_base64 can be used")
+	jsonSources := 0
+	if opts.jsonPath != "" {
+		jsonSources++
+	}
+	if opts.jsonBase64 != "" {
+		jsonSources++
+	}
+	if opts.jsonStdin {
+		jsonSources++
+	}
+	if jsonSources > 1 {
+		return nil, config.ClientConfigOverrides{}, fmt.Errorf("only one of -json, -json_base64, and -json_stdin can be used")
 	}
 	if opts.resolversPath != "" {
 		resolvedResolversPath := runtimepath.Resolve(opts.resolversPath)
@@ -218,6 +231,19 @@ func main() {
 
 	var app *client.Client
 	switch {
+	case opts.jsonStdin:
+		rawJSON, err := io.ReadAll(io.LimitReader(os.Stdin, 1<<20))
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Client startup failed: read stdin: %v\n", err)
+			os.Exit(1)
+		}
+		cfg, err := config.LoadClientConfigFromJSONBytesWithOverrides(rawJSON, "<json_stdin>", overrides)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Client startup failed: %v\n", err)
+			os.Exit(1)
+		}
+		app, err = client.BootstrapLoadedConfig(cfg, opts.logPath)
+		resolvedConfigPath = cfg.ConfigPath
 	case opts.jsonBase64 != "":
 		cfg, err := config.LoadClientConfigFromJSONBase64WithOverrides(opts.jsonBase64, overrides)
 		if err != nil {
@@ -235,7 +261,9 @@ func main() {
 	}
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Client startup failed: %v\n", err)
-		waitForExitInput()
+		if !opts.jsonStdin {
+			waitForExitInput()
+		}
 		os.Exit(1)
 	}
 

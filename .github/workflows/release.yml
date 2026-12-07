@@ -1,0 +1,102 @@
+name: Release (AAR 16KB + Windows CLI)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to create/update (e.g. v1.0.0-kzrj.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  GO_VERSION: "1.25.x"
+
+jobs:
+  release:
+    name: Build & Publish Release Assets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+
+      - name: Run Go tests
+        run: go test ./...
+
+      - name: Set up JDK
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Setup Android NDK
+        id: setup-ndk
+        uses: nttld/setup-ndk@v1
+        with:
+          ndk-version: r28c
+
+      - name: Install gomobile
+        run: |
+          go install golang.org/x/mobile/cmd/gomobile@latest
+          gomobile init
+
+      - name: Build Android AAR (16 KB page-size)
+        env:
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          CGO_LDFLAGS: "-Wl,-z,max-page-size=16384"
+        run: |
+          mkdir -p build
+          gomobile bind -target=android -androidapi 21 -ldflags "-s -w -checklinkname=0" -o build/masterdns-full-runtime.aar ./mobile
+
+      - name: Verify 16 KB ELF alignment
+        run: |
+          mkdir -p /tmp/aar-check
+          unzip -q build/masterdns-full-runtime.aar "jni/arm64-v8a/*.so" -d /tmp/aar-check
+          OBJDUMP="${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-objdump"
+          for so in /tmp/aar-check/jni/arm64-v8a/*.so; do
+            echo "Checking $so"
+            "$OBJDUMP" -p "$so" | grep LOAD
+            if "$OBJDUMP" -p "$so" | grep LOAD | grep -vq "align 2\*\*14"; then
+              echo "ERROR: $so is not 16 KB aligned"
+              exit 1
+            fi
+          done
+
+      - name: Build Windows x64 CLI
+        env:
+          GOOS: windows
+          GOARCH: amd64
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p build
+          go build -trimpath -ldflags "-s -w" -o build/masterdns-windows-amd64.exe ./cmd/client
+
+      - name: Package Release Assets & SHA256SUMS
+        run: |
+          mkdir -p dist
+          cp build/masterdns-full-runtime.aar dist/masterdns-full-runtime.aar
+          cp build/masterdns-windows-amd64.exe dist/masterdns-windows-amd64.exe
+          (cd dist && sha256sum masterdns-full-runtime.aar masterdns-windows-amd64.exe > SHA256SUMS)
+          cat dist/SHA256SUMS
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/masterdns-full-runtime.aar dist/masterdns-windows-amd64.exe dist/SHA256SUMS --clobber
+          else
+            gh release create "$TAG" dist/masterdns-full-runtime.aar dist/masterdns-windows-amd64.exe dist/SHA256SUMS \
+              --title "MasterDnsVPN $TAG (16 KB AAR + Windows x64)" \
+              --notes "16 KB page-size aligned Android AAR (NDK r28c, ProtectSocket) and Windows amd64 CLI binary (-json_stdin)."
+          fi
