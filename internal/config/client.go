@@ -54,7 +54,7 @@ type ClientConfig struct {
 	AutoDisableTimeoutServers             bool              `toml:"AUTO_DISABLE_TIMEOUT_SERVERS"`
 	AutoDisableTimeoutWindowSeconds       float64           `toml:"AUTO_DISABLE_TIMEOUT_WINDOW_SECONDS"`
 	FDControlUnixSocket                   string             `toml:"FD_CONTROL_UNIX_SOCKET"`
-	InlineResolvers                       []string           `toml:"RESOLVERS"`
+	InlineResolvers                       []string           `toml:"-" json:"RESOLVERS"`
 	ProtectFunc                           func(uintptr) error `toml:"-"`
 	BaseEncodeData                        bool              `toml:"BASE_ENCODE_DATA"`
 	UploadCompressionType                 int               `toml:"UPLOAD_COMPRESSION_TYPE"`

@@ -43,6 +43,9 @@ func decodeConfigJSONInto(dst any, raw []byte) (map[string]bool, error) {
 		field := valueType.Field(i)
 		tag := field.Tag.Get("toml")
 		if tag == "" || tag == "-" {
+			tag = field.Tag.Get("json")
+		}
+		if tag == "" || tag == "-" {
 			continue
 		}
 
